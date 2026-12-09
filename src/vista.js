@@ -10,8 +10,14 @@ const N_WAVES = 8;
 
 const SKY_GLSL = /* glsl */ `
 uniform vec3 uSunDir;
+uniform float uDay;
 vec3 skyColor(vec3 d) {
   float ay = abs(d.y);
+  vec3 m0 = normalize(vec3(d.x, ay, d.z));
+  // 밤: 깊은 남색 + 은하수 띠
+  vec3 night = mix(vec3(0.02, 0.025, 0.06), vec3(0.003, 0.005, 0.02), smoothstep(0.0, 0.5, ay));
+  float band = exp(-pow(dot(m0, normalize(vec3(0.55, 0.35, 0.75))) / 0.16, 2.0));
+  night += vec3(0.07, 0.05, 0.13) * band * (0.6 + 0.4 * sin(m0.x * 23.0 + m0.z * 17.0) * sin(m0.y * 31.0));
   vec3 zenith  = vec3(0.012, 0.022, 0.085);
   vec3 mid     = vec3(0.13, 0.07, 0.26);
   vec3 low     = vec3(0.55, 0.16, 0.22);
@@ -25,10 +31,13 @@ vec3 skyColor(vec3 d) {
   col += vec3(1.0, 0.62, 0.32) * pow(s, 70.0) * 0.7;
   col += vec3(1.0, 0.9, 0.72) * smoothstep(0.99965, 0.99985, s) * 7.0;
   col += vec3(1.0, 0.55, 0.3) * exp(-ay * 60.0) * 0.18;
-  // 별
+  col = mix(night, col, uDay);
+  // 별 (밤에는 더 많고 밝다)
   vec3 sd = floor(m * 300.0);
   float st = fract(sin(dot(sd, vec3(12.9898, 78.233, 45.164))) * 43758.5453);
-  col += vec3(0.9, 0.92, 1.0) * step(0.9985, st) * smoothstep(0.25, 0.6, ay) * 0.9;
+  float thr = mix(0.996 - band * 0.006, 0.9985, uDay);
+  float sv = mix(smoothstep(0.0, 0.15, ay), smoothstep(0.25, 0.6, ay), uDay);
+  col += vec3(0.9, 0.92, 1.0) * step(thr, st) * sv * mix(1.3, 0.9, uDay) * (0.5 + 0.5 * fract(st * 91.7));
   return col;
 }
 `;
@@ -79,6 +88,9 @@ export function buildVista(scene) {
   const shared = {
     uTime: { value: 0 },
     uSunDir: { value: sunDir },
+    uDay: { value: 0 },
+    uSea: { value: 0 },
+    uSeaR: { value: 0 },
     uWaves: { value: waves },
     uWaveCol: { value: waveCols },
   };
@@ -112,11 +124,12 @@ export function buildVista(scene) {
       fragmentShader: /* glsl */ `
         ${SKY_GLSL}
         uniform float uFade;
+        uniform float uSea;
         varying vec3 vDir;
         void main() {
           vec3 d = normalize(vDir);
           vec3 col = skyColor(d);
-          if (d.y < 0.0) col *= 0.78;
+          if (d.y < 0.0) col *= mix(1.0, 0.78, uSea);
           gl_FragColor = vec4(col * uFade, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -145,6 +158,8 @@ export function buildVista(scene) {
       fragmentShader: /* glsl */ `
         ${SKY_GLSL}
         ${WAVE_GLSL}
+        uniform float uSea;
+        uniform float uSeaR;
         varying vec3 vWorld;
         void main() {
           vec3 V = normalize(vWorld - cameraPosition);
@@ -165,6 +180,12 @@ export function buildVista(scene) {
           float aG = clamp(ring * 0.9 + ringCore + sparkle, 0.0, 1.0);
           float a = clamp(aT + aG, 0.0, 1.0);
           vec3 col = (tint * aT + glowC) / max(a, 0.001);
+          // 바다는 발밑에서부터 둥글게 퍼져 나간다 (가장자리는 빛나는 띠)
+          float edgeD = uSeaR - dist;
+          float mask = smoothstep(0.0, 25.0, edgeD);
+          float rim = exp(-pow(edgeD / 6.0, 2.0)) * step(1.0, uSeaR) * step(uSeaR, 1600.0);
+          a = clamp(a * mask * uSea + rim * 0.9, 0.0, 1.0);
+          col = mix(col, vec3(0.6, 0.85, 1.0) * 2.0, clamp(rim, 0.0, 1.0));
           gl_FragColor = vec4(col, a);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -738,6 +759,83 @@ export function buildVista(scene) {
     // 궤도 고리: 하늘 높은 곳에서 내려와 자리 잡는다
     const ok = outCubic(win(OT, 9.5, 15.8));
     orbit.position.y = orbitM.position.y = 380 + (1 - ok) * 1600;
+  };
+
+  // ── 거대 비눗방울: 하늘에 떠다니는 무지갯빛 구 ──
+  const bubMat = new THREE.ShaderMaterial({
+    uniforms: { uTime: shared.uTime, uOp: { value: 0 } },
+    transparent: true, depthWrite: false,
+    vertexShader: /* glsl */ `
+      uniform float uTime; varying vec3 vN; varying vec3 vW; varying float vSeed;
+      void main() {
+        vec3 c = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        vSeed = fract(sin(dot(c, vec3(12.9, 78.2, 37.7))) * 4375.5);
+        vec3 p = position * (1.0 + 0.03 * sin(uTime * 1.4 + position.y * 3.0 + vSeed * 20.0));
+        vN = normalize(mat3(modelMatrix) * normal);
+        vec4 w = modelMatrix * vec4(p, 1.0); vW = w.xyz;
+        gl_Position = projectionMatrix * viewMatrix * w;
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform float uTime; uniform float uOp; varying vec3 vN; varying vec3 vW; varying float vSeed;
+      void main() {
+        vec3 n = normalize(vN); vec3 v = normalize(cameraPosition - vW);
+        float f = 1.0 - abs(dot(n, v));
+        float th = f * 2.2 + vW.y * 0.05 + uTime * 0.08 + vSeed * 6.0;
+        vec3 irid = 0.5 + 0.5 * cos(6.2831 * (th + vec3(0.0, 0.33, 0.67)));
+        float sp = pow(max(dot(n, normalize(normalize(vec3(-0.2, 0.5, -1.0)) + v)), 0.0), 60.0);
+        float a = (0.03 + 0.6 * pow(f, 2.5) + sp) * uOp;
+        gl_FragColor = vec4(irid * (0.4 + 1.3 * pow(f, 1.5)) + sp * 2.5, clamp(a, 0.0, 1.0));
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  });
+  const bubSph = new THREE.SphereGeometry(1, 48, 32);
+  const giantBubbles = [];
+  const brnd = mulberry32(77);
+  for (let i = 0; i < 46; i++) {
+    const a = brnd() * Math.PI * 2, r = 40 + Math.pow(brnd(), 0.7) * 520;
+    const size = 2 + Math.pow(brnd(), 2) * 30;
+    const m = new THREE.Mesh(bubSph, bubMat);
+    m.frustumCulled = false;
+    m.renderOrder = 7;
+    upper.add(m);
+    giantBubbles.push({ m, a, r, size, y0: size + 8 + brnd() * 160, th: brnd(), sp: 0.004 + brnd() * 0.01, ph: brnd() * 10 });
+  }
+
+  // ── 단계별 제어: P = {day, sea, seaR, rise, aurora, fire, particles, rings, planet, bubbles, glow} (0~1) ──
+  V.apply = (P, time) => {
+    shared.uDay.value = P.day;
+    shared.uSea.value = P.sea;
+    shared.uSeaR.value = P.seaR;
+    const e = -0.14 + (SUN_E + 0.14) * outCubic(clamp01(P.day));
+    sunDir.copy(sunH).multiplyScalar(Math.cos(e)).setY(Math.sin(e));
+    riseU.value = P.rise * 1.45;
+    auroraOp.value = P.aurora;
+    fireOp.value = P.fire;
+    partU.uOpacity.value = P.particles;
+    pillarMat.uniforms.uOpacity.value = 0.35 * P.glow;
+    haloMat.uniforms.uOpacity.value = 0.5 * P.glow;
+    const pk = outCubic(clamp01(P.planet));
+    planetOp.value = clamp01(P.planet * 3);
+    for (const g of planets) g.position.y = planetPos.y - (1 - pk) * 760;
+    const gk = clamp01(P.rings * 1.6);
+    const gs = Math.max(0.001, gk <= 0 ? 0 : outBack(gk));
+    for (const gm of [gateU, gateM]) {
+      gm.scale.setScalar(gs);
+      gm.quaternion.copy(gm.userData.baseQ).multiply(_q.setFromAxisAngle(ZA, (1 - outCubic(gk)) * 5.5));
+    }
+    const ok = outCubic(clamp01((P.rings - 0.35) / 0.65));
+    orbit.position.y = orbitM.position.y = 380 + (1 - ok) * 1600;
+    for (const m of gateMats) m.uniforms.uOp.value = clamp01(P.rings * 2);
+    // 비눗방울: 단계가 오를수록 더 많이, 수면에서 떠오른다
+    bubMat.uniforms.uOp.value = clamp01(P.bubbles * 2);
+    giantBubbles.forEach((b, i) => {
+      const k = clamp01(P.bubbles * 1.4 - (i / giantBubbles.length) * 0.4);
+      const ang = b.a + time * b.sp;
+      b.m.visible = k > 0.002;
+      b.m.scale.setScalar(Math.max(0.001, b.size * outBack(clamp01(k * 1.2))));
+      b.m.position.set(Math.sin(ang) * b.r, -b.size + (b.y0 + b.size) * outCubic(k) + Math.sin(time * 0.2 + b.ph) * 4, -Math.cos(ang) * b.r);
+    });
   };
 
   V.setLevels = (rise, glow) => {

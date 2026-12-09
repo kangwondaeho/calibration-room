@@ -334,6 +334,53 @@ export class AudioEngine {
     });
   }
 
+  // ── 미니 인터랙션 소리 ──
+  // 비눗방울: 짧은 '퐁' (작을수록 높다) + 얇은 막이 터지는 소리
+  pop(pos, size = 0.05) {
+    if (!this.ready) return;
+    const out = this._out(pos);
+    const f = 1500 - size * 9000 + Math.random() * 200;
+    this._osc('sine', f, 0.22, 0.002, 0.09, out, 0, f * 0.35);
+    this._burst('highpass', 5200, 0.8, 0.09, 0.025, out);
+  }
+
+  // 유리/크리스털 종: 비조화 배음 (종소리처럼)
+  glass(pos, freq, vel = 1) {
+    if (!this.ready) return;
+    const out = this._out(pos);
+    [[1, 0.16, 2.4], [2.76, 0.05, 1.3], [5.4, 0.025, 0.7], [8.93, 0.012, 0.35]].forEach(([m, pk, d]) => {
+      this._osc('sine', freq * m, pk * vel, 0.002, d, out);
+    });
+    this._burst('bandpass', freq * 4, 6, 0.04 * vel, 0.02, out);
+  }
+
+  // 반딧불이 우는 소리 (어디 있는지 귀로 찾게)
+  chirp(pos) {
+    if (!this.ready) return;
+    const out = this._out(pos);
+    this._osc('sine', 2900, 0.05, 0.004, 0.05, out, 0, 3600);
+    this._osc('sine', 3300, 0.04, 0.004, 0.05, out, 0.09, 4100);
+  }
+
+  // 잡았을 때: 올라가는 반짝임
+  sparkleUp(pos) {
+    if (!this.ready) return;
+    [784, 988, 1175, 1568, 1976].forEach((f, i) => this.glass(pos, f, 0.45 - i * 0.05));
+    const out = this._out(pos);
+    [784, 988, 1175, 1568, 1976].forEach((f, i) => this._osc('sine', f, 0.06, 0.003, 0.5, out, i * 0.055));
+  }
+
+  // 단계 완료: 화음이 차례로 울린다
+  fanfare(pos) {
+    if (!this.ready) return;
+    const out = this._out(pos);
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => {
+      this._osc('sine', f, 0.08, 0.004, 1.8, out, i * 0.09);
+      this._osc('triangle', f * 2, 0.015, 0.004, 0.9, out, i * 0.09);
+    });
+    this._osc('sine', 130.8, 0.12, 0.3, 2.2, out);
+  }
+
   // 방의 배경음을 끊거나 되살린다 (암전의 정적: 소리의 부재가 기대를 만든다)
   ambience(on, sec = 0.4) {
     if (!this.ready) return;
